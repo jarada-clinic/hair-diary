@@ -27,6 +27,7 @@ function setup() {
     PROPS.setProperty('PHOTO_FOLDER_ID', DriveApp.createFolder('JARADA_모발일기_사진').getId());
   }
   if (!PROPS.getProperty('SALT')) PROPS.setProperty('SALT', Utilities.getUuid());
+  if (!PROPS.getProperty('SYNC_KEY')) PROPS.setProperty('SYNC_KEY', Utilities.getUuid().replace(/-/g, ''));
   if (!PROPS.getProperty('ADMIN_PIN')) PROPS.setProperty('ADMIN_PIN', 'change-me-' + Math.floor(Math.random() * 1e6));
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'dailyRecheck') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('dailyRecheck').timeBased().everyDays(1).atHour(6).create();
@@ -137,6 +138,11 @@ function doPost(e) {
     var core = makeCore();
     if (typeof core[action] !== 'function') throw userErr('알 수 없는 요청이에요');
     var ctx = token ? core.session(token) : null;
+    // 닥터팔레트 자동 연동(루틴)은 직원 세션 대신 SYNC_KEY로 인증, syncPalette만 허용
+    if (req.syncKey) {
+      if (action !== 'syncPalette' || !PROPS.getProperty('SYNC_KEY') || req.syncKey !== PROPS.getProperty('SYNC_KEY')) throw userErr('연동 키가 맞지 않아요');
+      ctx = { role: 'admin', staff: '닥터팔레트 연동' };
+    }
     var data;
     if (action === 'session') data = ctx;
     else if (action === 'loginPatient' || action === 'loginAdmin') data = core[action].apply(null, [null].concat(args));
