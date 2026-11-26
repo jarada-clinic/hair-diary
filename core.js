@@ -231,6 +231,14 @@ var JaradaCore = (function () {
       return msg.join(' ');
     }
 
+    function doMarkVisit(pid, key, date, note, by, givePoints) {
+      var s = S(), m = find(MILESTONES, function (x) { return x.key === key; });
+      db.visits.push({ id: uid('v'), pid: pid, key: key, date: date, note: note, by: by, at: nowIso() }); touch('visits');
+      if (!givePoints) return;
+      addPoints(pid, s.visitPoints[key] || 0, m.label + ' 팔로업 내원', key);
+      if (db.visits.filter(function (x) { return x.pid === pid; }).length === MILESTONES.length) addPoints(pid, s.allVisitBonus, '1년 팔로업 완주 보너스', 'bonus');
+    }
+
     var api = {
       /* ===== 인증 ===== */
       loginPatient: function (ctx, phone, code) {
@@ -355,8 +363,10 @@ var JaradaCore = (function () {
       adminDashboard: function (ctx) {
         needAdmin(ctx);
         var t = today(), visitsDue = [], visitsMissed = [], pledgeAlerts = [], pendingReviews = [], removed = [];
+        var uninvited = [];
         db.patients.forEach(function (p) {
           if (p.archived) return;
+          if (p.invited === false) { if (diffDays(p.surgeryDate, t) <= 30) uninvited.push({ pid: p.id, name: p.name, surgeryDate: p.surgeryDate }); }
           plan(p).forEach(function (m) {
             if (m.status === 'open' || (m.status === 'upcoming' && m.dday <= 7)) visitsDue.push({ pid: p.id, name: p.name, label: m.label, due: m.due, dday: m.dday, status: m.status });
             if (m.status === 'missed' && diffDays(m.end, t) <= 60) visitsMissed.push({ pid: p.id, name: p.name, label: m.label, due: m.due, end: m.end });
@@ -380,7 +390,7 @@ var JaradaCore = (function () {
         visitsDue.sort(function (a, b) { return a.due < b.due ? -1 : 1; });
         pledgeAlerts.sort(function (a, b) { return a.due < b.due ? -1 : 1; });
         return { today: t, visitsDue: visitsDue, visitsMissed: visitsMissed, pledgeAlerts: pledgeAlerts, pendingReviews: pendingReviews,
-          removedReviews: removed, waitingConsults: waiting, patientCount: db.patients.filter(function (p) { return !p.archived; }).length };
+          removedReviews: removed, waitingConsults: waiting, uninvited: uninvited.sort(function (a, b) { return a.surgeryDate < b.surgeryDate ? 1 : -1; }), uninvitedTotal: db.patients.filter(function (p) { return p.invited === false && !p.archived; }).length, patientCount: db.patients.filter(function (p) { return !p.archived; }).length };
       },
 
       listPatients: function (ctx, q) {
@@ -389,6 +399,7 @@ var JaradaCore = (function () {
         return db.patients.filter(function (p) {
           if (p.archived) return false;
           if (!q) return true;
+          if (q === '초대전') return p.invited === false;
           return p.name.indexOf(q) >= 0 || (qd.length >= 3 && digits(p.phone).indexOf(qd) >= 0) || (p.ddmNick || '').indexOf(q) >= 0;
         }).map(function (p) {
           var pl = plan(p), next = find(pl, function (m) { return m.status !== 'done'; });
@@ -397,7 +408,8 @@ var JaradaCore = (function () {
             dplus: diffDays(p.surgeryDate, today()), done: pl.filter(function (m) { return m.status === 'done'; }).length,
             next: next ? { label: next.label, due: next.due, status: next.status } : null,
             pledge: pv.length ? (pv.some(function (x) { return x.status === 'overdue'; }) ? 'overdue' : (pv.every(function (x) { return x.status === 'fulfilled'; }) ? 'fulfilled' : 'active')) : '',
-            points: balance(p.id), waiting: db.consults.filter(function (c) { return c.pid === p.id && c.status === 'waiting'; }).length };
+            points: balance(p.id), waiting: db.consults.filter(function (c) { return c.pid === p.id && c.status === 'waiting'; }).length,
+            invited: p.invited !== false, source: p.source || '', paletteId: p.paletteId || '' };
         }).sort(function (a, b) { return a.surgeryDate < b.surgeryDate ? 1 : -1; });
       },
 
@@ -413,7 +425,7 @@ var JaradaCore = (function () {
         if (data.id) p = getP(data.id);
         else {
           code = String(Math.floor(100000 + Math.random() * 900000));
-          p = { id: uid('p'), codeHash: env.hash(code), createdAt: nowIso(), meds: clone(S().defaultMeds), ddmNick: '', ddmMbId: '' };
+          p = { id: uid('p'), codeHash: env.hash(code), createdAt: nowIso(), meds: clone(S().defaultMeds), ddmNick: '', ddmMbId: '', invited: true };
           db.patients.push(p);
         }
         ['name', 'phone', 'birth', 'surgeryDate', 'grafts', 'method', 'area', 'doctor', 'memo', 'chartNo'].forEach(function (k) { if (data[k] !== undefined) p[k] = data[k]; });
@@ -424,18 +436,16 @@ var JaradaCore = (function () {
       resetCode: function (ctx, pid) {
         needAdmin(ctx); var p = getP(pid);
         var code = String(Math.floor(100000 + Math.random() * 900000));
-        p.codeHash = env.hash(code); touch('patients');
+        p.codeHash = env.hash(code); p.invited = true; touch('patients');
         db.sessions = db.sessions.filter(function (s) { return s.pid !== pid; }); touch('sessions');
         commit(); return { code: code };
       },
 
       markVisit: function (ctx, pid, key, date, note) {
-        needAdmin(ctx); var p = getP(pid), s = S();
+        needAdmin(ctx); getP(pid);
         if (find(db.visits, function (x) { return x.pid === pid && x.key === key; })) err('이미 내원 체크된 회차예요');
-        var m = find(MILESTONES, function (x) { return x.key === key; }); if (!m) err('회차 정보가 없어요');
-        db.visits.push({ id: uid('v'), pid: pid, key: key, date: date || today(), note: note || '', by: ctx.staff || '', at: nowIso() }); touch('visits');
-        addPoints(pid, s.visitPoints[key] || 0, m.label + ' 팔로업 내원', key);
-        if (db.visits.filter(function (x) { return x.pid === pid; }).length === MILESTONES.length) addPoints(pid, s.allVisitBonus, '1년 팔로업 완주 보너스', 'bonus');
+        if (!find(MILESTONES, function (x) { return x.key === key; })) err('회차 정보가 없어요');
+        doMarkVisit(pid, key, date || today(), note || '', ctx.staff || '', true);
         commit(); return bundle(pid);
       },
       unmarkVisit: function (ctx, pid, key) {
@@ -522,6 +532,40 @@ var JaradaCore = (function () {
           var p = find(db.patients, function (x) { return x.id === c.pid; });
           var o = clone(c); o.name = p ? p.name : '?'; o.dplus = p ? diffDays(p.surgeryDate, c.at.slice(0, 10)) : null; return o;
         }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+      },
+
+      /* 닥터팔레트 읽기 전용 연동 결과 반영 (고객 upsert, 예약 표시, 내원 자동 체크) */
+      syncPalette: function (ctx, records, opts) {
+        needAdmin(ctx); opts = opts || {};
+        var out = { created: 0, updated: 0, visitsMarked: 0, pointsVisits: 0, skipped: 0, createdNames: [] }, t = today();
+        (records || []).forEach(function (r) {
+          if (!r || !r.paletteId || !r.surgeryDate) { out.skipped++; return; }
+          var ph = digits(r.phone);
+          var p = find(db.patients, function (x) { return x.paletteId === r.paletteId; }) || (ph ? find(db.patients, function (x) { return !x.paletteId && digits(x.phone) === ph && !x.archived; }) : null);
+          if (!p) {
+            if (!opts.create || (opts.since && r.surgeryDate < opts.since)) { out.skipped++; return; }
+            p = { id: uid('p'), codeHash: env.hash(uid('nocode')), createdAt: nowIso(), meds: clone(S().defaultMeds), ddmNick: '', ddmMbId: '', invited: false, source: 'palette',
+              name: r.name, phone: r.phone, surgeryDate: r.surgeryDate, grafts: r.grafts || 0, method: r.method || '비절개', area: r.area || '', doctor: r.doctor || '', memo: '' };
+            db.patients.push(p); out.created++; out.createdNames.push(r.name);
+          } else out.updated++;
+          p.paletteId = r.paletteId;
+          if (r.surgeryDate !== p.surgeryDate && r.surgeryDate > (p.surgeryDate || '')) p.surgeryDate = r.surgeryDate;
+          ['grafts', 'area', 'doctor'].forEach(function (k) { if (!p[k] && r[k]) p[k] = r[k]; });
+          if (!p.phone && r.phone) p.phone = r.phone;
+          p.appts = (r.appts || []).filter(function (a) { return a.date >= t; }).slice(0, 10);
+          p.syncedAt = nowIso();
+          var since = (p.createdAt || nowIso()).slice(0, 10);
+          (r.visits || []).forEach(function (v) {
+            if (!find(MILESTONES, function (x) { return x.key === v.key; })) return;
+            if (v.date < p.surgeryDate) return;
+            if (find(db.visits, function (x) { return x.pid === p.id && x.key === v.key; })) return;
+            var give = v.date >= since;
+            doMarkVisit(p.id, v.key, v.date, v.note || '', '닥터팔레트 자동', give);
+            out.visitsMarked++; if (give) out.pointsVisits++;
+          });
+        });
+        touch('patients'); commit();
+        return out;
       },
 
       getSettings: function (ctx) { needAdmin(ctx); return S(); },

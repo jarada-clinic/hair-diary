@@ -16,6 +16,8 @@
   function md(s) { var d = D(s); return (d.getMonth() + 1) + '.' + d.getDate(); }
   function ymdDot(s) { var d = D(s); return d.getFullYear() + '.' + (d.getMonth() + 1) + '.' + d.getDate(); }
   function ago(s) { var m = Math.round((Date.now() - D(s)) / 60000); if (m < 1) return '방금'; if (m < 60) return m + '분 전'; var h = Math.round(m / 60); if (h < 24) return h + '시간 전'; var d = Math.round(h / 24); return d < 30 ? d + '일 전' : ymdDot(s); }
+  function apptText(ap) { var d = D(ap.date); return (d.getMonth() + 1) + '/' + d.getDate() + '(' + '일월화수목금토'[d.getDay()] + ')' + (ap.time ? ' ' + ap.time : ''); }
+  function apptFor(p, key) { var list = (p.appts || []); return list.filter(function (x) { return x.key === key; })[0] || null; }
   function dday(n) { return n === 0 ? 'D-DAY' : (n > 0 ? 'D-' + n : 'D+' + (-n)); }
   function stageLabel(k) { if (k === 'pre') return '수술 전'; var m = M.filter(function (x) { return x.key === k; })[0]; return m ? m.label : k; }
   function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone; }
@@ -207,8 +209,9 @@
       h += '<div class="card"><h3>' + ic('cal') + '다음 팔로업 <span class="more" data-act="nav" data-to="#/followup">전체 일정' + ic('right') + '</span></h3>' +
         '<div class="next ' + cls + '"><div class="dd"><b>' + (nv.status === 'missed' ? '!' : (nv.dday <= 0 ? 'NOW' : nv.dday)) + '</b><small>' + (nv.status === 'missed' ? '연락' : (nv.dday <= 0 ? '' : '일 남음')) + '</small></div>' +
         '<div style="flex:1"><b>' + nv.label + ' · ' + ymdDot(nv.due) + '</b><div class="small muted">' + msg + '</div>' +
+        (apptFor(p, nv.key) ? '<div class="small" style="margin-top:4px;color:var(--g);font-weight:700">' + ic('check') + ' 예약됨 ' + apptText(apptFor(p, nv.key)) + '</div>' : '') +
         (nv.points ? '<span class="pill gold" style="margin-top:6px">내원하면 +' + won(nv.points) + 'P</span>' : '') + '</div></div>' +
-        (nv.status !== 'upcoming' && (CFG.BOOKING_URL || CFG.CLINIC_TEL) ? '<div class="btns" style="margin-top:12px">' + (CFG.BOOKING_URL ? '<a class="btn sm" style="flex:1" href="' + esc(CFG.BOOKING_URL) + '" target="_blank">예약하기</a>' : '') + (CFG.CLINIC_TEL ? '<a class="btn sm sec" style="flex:1" href="tel:' + esc(CFG.CLINIC_TEL) + '">' + ic('phone') + '전화</a>' : '') + '</div>' : '') +
+        (nv.status !== 'upcoming' && !apptFor(p, nv.key) && (CFG.BOOKING_URL || CFG.CLINIC_TEL) ? '<div class="btns" style="margin-top:12px">' + (CFG.BOOKING_URL ? '<a class="btn sm" style="flex:1" href="' + esc(CFG.BOOKING_URL) + '" target="_blank">예약하기</a>' : '') + (CFG.CLINIC_TEL ? '<a class="btn sm sec" style="flex:1" href="tel:' + esc(CFG.CLINIC_TEL) + '">' + ic('phone') + '전화</a>' : '') + '</div>' : '') +
         '</div>';
     }
     h += medsCard(me);
@@ -245,6 +248,7 @@
       var st = m.status === 'done' ? '<span class="pill">내원 완료 ' + md(m.visit.date) + '</span>' : { open: '<span class="pill amber">지금 내원 시기</span>', upcoming: '<span class="pill gray">' + dday(m.dday) + '</span>', missed: '<span class="pill red">기간 지남</span>' }[m.status];
       return '<div class="tl-item ' + m.status + '"><i class="nd">' + (m.status === 'done' ? ic('check') : '') + '</i><div class="card" style="margin:0"><div class="row"><b style="font-size:16px">' + m.label + '</b><span class="sp"></span>' + st + '</div>' +
         '<div class="xs muted" style="margin:2px 0 8px">' + ymdDot(m.due) + ' 전후 · 권장 ' + md(m.start) + '~' + md(m.end) + (m.points ? ' · +' + won(m.points) + 'P' : '') + '</div>' +
+        (m.status !== 'done' && apptFor(me.patient, m.key) ? '<div style="margin:-2px 0 8px"><span class="pill blue">예약 ' + apptText(apptFor(me.patient, m.key)) + '</span></div>' : '') +
         '<div class="small">' + esc(m.stage) + '</div><div class="small muted" style="margin-top:4px">' + esc(m.todo) + '</div></div></div>';
     }).join('') + '</div><p class="xs muted">일정은 수술일 기준 권장 시기예요. 실제 예약은 병원과 맞춰 정해요.</p>';
     return shellPatient('followup', h);
@@ -427,6 +431,7 @@
     function block(title, items, fn, empty) {
       return '<div class="sec-title">' + title + ' <span class="pill gray">' + items.length + '</span></div><div class="card" style="padding:4px 16px">' + (items.length ? items.map(fn).join('') : '<div class="empty" style="padding:16px">' + empty + '</div>') + '</div>';
     }
+    if (d.uninvitedTotal) h += '<div class="sec-title">앱 초대가 필요한 최근 수술 고객 (30일) <span class="pill gray">' + d.uninvited.length + '</span></div><div class="card" style="padding:4px 16px">' + (d.uninvited.length ? d.uninvited.slice(0, 15).map(function (u) { return '<button class="li" data-act="nav" data-to="#/a/p/' + u.pid + '/info"><div class="tx"><div class="t1">' + esc(u.name) + '</div><div class="t2">' + ymdDot(u.surgeryDate) + ' 수술 · 닥터팔레트에서 자동 등록</div></div><span class="pill amber">초대 전</span></button>'; }).join('') : '<div class="empty" style="padding:16px">최근 30일 대상자가 없어요</div>') + '<button class="li link" data-act="uninvitedAll">초대 전 고객 전체 보기 (' + d.uninvitedTotal + '명)</button></div>';
     h += block('답변 대기 상담', d.waitingConsults, function (c) {
       return '<button class="li" data-act="nav" data-to="#/a/c/' + c.id + '"><div class="avatar">' + esc(c.name.slice(0, 1)) + '</div><div class="tx"><div class="t1">' + esc(c.name) + ' · ' + esc(c.category) + '</div><div class="t2">' + esc(c.text.slice(0, 40)) + ' · ' + ago(c.at) + '</div></div>' + ic('right', 'chev') + '</button>';
     }, '대기 중인 상담이 없어요');
@@ -452,11 +457,12 @@
   function viewAdminPatients(q) {
     return API.listPatients(q || '').then(function (rows) {
       var h = '<form data-form="search" class="row" style="gap:6px;margin-bottom:12px"><input class="inp" name="q" placeholder="이름, 전화번호, 대다모 닉네임" value="' + esc(q || '') + '"><button class="btn sm" style="height:48px">검색</button></form>' +
+        '<div class="chips" style="margin-bottom:10px"><button class="chip ' + (!q ? 'on' : '') + '" data-act="pFilter" data-q="">전체</button><button class="chip ' + (q === '초대전' ? 'on' : '') + '" data-act="pFilter" data-q="초대전">앱 초대 전</button></div>' +
         '<button class="btn sec" data-act="nav" data-to="#/a/new" style="margin-bottom:12px">' + ic('plus') + '수술 고객 등록</button>' +
         '<div class="card" style="padding:4px 16px">' + (rows.length ? rows.map(function (r) {
           var pg = { overdue: '<span class="pill red">후기 지남</span>', active: '<span class="pill amber">약정 중</span>', fulfilled: '<span class="pill">약정 완료</span>' }[r.pledge] || '';
           return '<button class="li" data-act="nav" data-to="#/a/p/' + r.id + '"><div class="avatar">' + esc(r.name.slice(0, 1)) + '</div><div class="tx"><div class="t1">' + esc(r.name) + ' <span class="xs muted" style="font-weight:500">' + r.phoneTail + '</span></div>' +
-            '<div class="t2">D+' + r.dplus + ' · ' + won(r.grafts) + '모낭 · 팔로업 ' + r.done + '/5' + (r.next ? ' · 다음 ' + r.next.label : '') + '</div><div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">' + pg +
+            '<div class="t2">D+' + r.dplus + ' · ' + won(r.grafts) + '모낭 · 팔로업 ' + r.done + '/5' + (r.next ? ' · 다음 ' + r.next.label : '') + '</div><div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">' + (r.invited ? '' : '<span class="pill gray">앱 초대 전</span>') + pg +
             (r.waiting ? '<span class="pill blue">상담 ' + r.waiting + '</span>' : '') + (r.next && r.next.status === 'open' ? '<span class="pill amber">내원 시기</span>' : '') + (r.next && r.next.status === 'missed' ? '<span class="pill red">미내원</span>' : '') + '</div></div>' + ic('right', 'chev') + '</button>';
         }).join('') : '<div class="empty">고객이 없어요.</div>') + '</div>';
       return shellAdmin('a/patients', h);
@@ -489,11 +495,14 @@
       var h = '<div class="card"><div class="row"><div class="avatar">' + esc(p.name.slice(0, 1)) + '</div><div style="flex:1"><b style="font-size:17px">' + esc(p.name) + '</b> <span class="xs muted">' + esc(p.phone) + '</span>' +
         '<div class="xs muted">' + ymdDot(p.surgeryDate) + ' 수술 (D+' + b.dplus + ') · ' + esc(p.method || '') + ' ' + won(p.grafts) + '모낭 · ' + esc(p.area || '') + ' · ' + esc(p.doctor || '') + '</div></div></div>' +
         '<div class="row xs" style="margin-top:10px;gap:6px;flex-wrap:wrap"><span class="pill">팔로업 ' + b.plan.filter(function (m) { return m.status === 'done'; }).length + '/5</span><span class="pill gold">' + won(b.points.balance) + 'P</span><span class="pill gray">관리 ' + b.medStats.rate30 + '% (30일)</span>' + (p.ddmNick ? '<span class="pill blue">대다모 ' + esc(p.ddmNick) + '</span>' : '') + '</div></div>' +
+        (p.invited === false ? '<div class="card mission"><b>아직 앱에 초대하지 않은 고객이에요</b><div class="small muted" style="margin:4px 0 10px">닥터팔레트 수술 기록으로 자동 등록됐어요. 접속 코드를 발급해 안내 문자를 보내 주세요.</div><button class="btn" data-act="resetCode">접속 코드 발급하고 초대하기</button></div>' : '') +
+        (p.paletteId ? '<p class="xs muted" style="margin:-4px 4px 10px">닥터팔레트 연동 · 마지막 동기화 ' + (p.syncedAt ? ago(p.syncedAt) : '-') + (p.appts && p.appts.length ? ' · 다음 예약 ' + apptText(p.appts[0]) + ' ' + esc(p.appts[0].label || '') : '') + '</p>' : '') +
         '<div class="ptabs">' + tabs.map(function (t) { return '<button class="' + (tab === t[0] ? 'on' : '') + '" data-act="nav" data-to="#/a/p/' + pid + '/' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>';
       if (tab === 'visits') {
         h += b.plan.map(function (m) {
           var st = m.status === 'done' ? '<span class="pill">완료 ' + md(m.visit.date) + '</span>' : { open: '<span class="pill amber">내원 시기</span>', upcoming: '<span class="pill gray">' + dday(m.dday) + '</span>', missed: '<span class="pill red">기간 지남</span>' }[m.status];
           return '<div class="card"><div class="row"><b>' + m.label + '</b><span class="xs muted">' + ymdDot(m.due) + ' (' + md(m.start) + '~' + md(m.end) + ')</span><span class="sp"></span>' + st + '</div>' +
+            (m.status !== 'done' && apptFor(p, m.key) ? '<div class="xs" style="margin-top:6px"><span class="pill blue">닥터팔레트 예약 ' + apptText(apptFor(p, m.key)) + '</span></div>' : '') +
             (m.status === 'done' ? '<div class="row" style="margin-top:8px"><span class="xs muted" style="flex:1">' + esc([m.visit.note, m.visit.by].filter(Boolean).join(' · ')) + '</span><button class="btn sm ghost" data-act="unmarkVisit" data-key="' + m.key + '">체크 취소</button></div>'
               : (m.status === 'upcoming' && m.dday > 14 ? '' : '<form data-form="markVisit" style="margin-top:10px"><input type="hidden" name="key" value="' + m.key + '"><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><input class="inp" type="date" name="date" value="' + b.today + '" style="height:40px;min-width:0;font-size:14px"><input class="inp" name="note" placeholder="메모 (선택)" style="height:40px;min-width:0;font-size:14px"></div><button class="btn sm" style="width:100%;margin-top:6px">내원 체크' + (m.points ? ' (+' + won(m.points) + 'P 지급)' : '') + '</button></form>')) + '</div>';
         }).join('');
@@ -696,10 +705,12 @@
     recheckAll: function () { run(API.recheckReviews()).then(function (r) { toast(r.checked + '건 확인 · 삭제 ' + r.removed.length + '건'); render(); }); },
     recheckOne: function () { run(API.recheckReviews(state.ap.patient.id)).then(function (r) { toast(r.checked + '건 확인 · 삭제 ' + r.removed.length + '건'); render(); }); },
     resetCode: function () {
-      if (!confirm('접속 코드를 새로 발급할까요? 기존 코드와 로그인은 모두 끊겨요.')) return;
+      if (state.ap.patient.invited !== false && !confirm('접속 코드를 새로 발급할까요? 기존 코드와 로그인은 모두 끊겨요.')) return;
       var p = state.ap.patient; run(API.resetCode(p.id)).then(function (r) { codeSheet(p.name, p.phone, r.code); });
     },
     ptMode: function (el) { var f = el.closest('form'); f.querySelectorAll('[data-act=ptMode]').forEach(function (b) { b.classList.toggle('on', b === el); }); f.mode.value = el.getAttribute('data-m'); },
+    pFilter: function (el) { state.q = el.getAttribute('data-q'); render(); },
+    uninvitedAll: function () { state.q = '초대전'; go('#/a/patients'); },
     cFilter: function (el) { state.cFilter = el.getAttribute('data-f'); render(); },
     tpl: function (el) { var ta = el.closest('form').text; ta.value = (ta.value ? ta.value.trim() + ' ' : '') + el.getAttribute('data-t'); ta.focus(); }
   };
