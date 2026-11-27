@@ -12,7 +12,7 @@
  */
 
 var PROPS = PropertiesService.getScriptProperties();
-var TABLES = ['patients', 'visits', 'photos', 'images', 'pledges', 'reviews', 'points', 'consults', 'medlogs', 'sessions', 'alerts'];
+var TABLES = ['patients', 'visits', 'photos', 'images', 'pledges', 'reviews', 'points', 'consults', 'medlogs', 'sessions', 'alerts', 'notices', 'pushsubs'];
 var READ_ONLY = { session: 1, getImage: 1, listPatients: 1, listConsults: 1, getSettings: 1 };
 
 /* ---------- 최초 설정 ---------- */
@@ -31,6 +31,10 @@ function setup() {
   if (!PROPS.getProperty('ADMIN_PIN')) PROPS.setProperty('ADMIN_PIN', 'change-me-' + Math.floor(Math.random() * 1e6));
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'dailyRecheck') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('dailyRecheck').timeBased().everyDays(1).atHour(6).create();
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'hourlyJobs') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('hourlyJobs').timeBased().everyHours(1).create();
+  if (!PROPS.getProperty('VAPID_SUBJECT')) PROPS.setProperty('VAPID_SUBJECT', 'mailto:brand@jarada.kr');
+  if (PROPS.getProperty('VAPID_PRIVATE')) Logger.log('푸시 키 확인: ' + (JaradaPush.publicFromPrivate(PROPS.getProperty('VAPID_PRIVATE')) === PROPS.getProperty('VAPID_PUBLIC') ? '정상' : '불일치'));
   Logger.log('DB: https://docs.google.com/spreadsheets/d/' + PROPS.getProperty('DB_ID'));
   Logger.log('사진 폴더: https://drive.google.com/drive/folders/' + PROPS.getProperty('PHOTO_FOLDER_ID'));
   Logger.log('직원 비밀번호(ADMIN_PIN)를 프로젝트 설정 > 스크립트 속성에서 꼭 바꾸세요. 현재: ' + PROPS.getProperty('ADMIN_PIN'));
@@ -98,7 +102,8 @@ function makeCore() {
       var b = DriveApp.getFileById(id).getBlob();
       return 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes());
     },
-    fetchReview: fetchDdmReview
+    fetchReview: fetchDdmReview,
+    sendPush: sendWebPush
   });
 }
 
@@ -115,6 +120,36 @@ function fetchDdmReview(url, patient, recheck) {
   var parsed = JaradaCore.parseDdmHtml(res.getContentText('UTF-8'));
   if (recheck) return parsed.ok ? { ok: true } : { ok: false, gone: false };
   return parsed;
+}
+
+/* 웹 푸시 발송 (내용 없는 푸시 + VAPID). 만료된 구독 endpoint 목록을 돌려준다 */
+function sendWebPush(subs) {
+  var priv = PROPS.getProperty('VAPID_PRIVATE'), pub = PROPS.getProperty('VAPID_PUBLIC');
+  if (!priv || !pub || !subs.length) return [];
+  var cache = CacheService.getScriptCache(), subj = PROPS.getProperty('VAPID_SUBJECT') || 'mailto:brand@jarada.kr';
+  var reqs = subs.map(function (s) {
+    var aud = s.endpoint.match(/^https:\/\/[^\/]+/)[0];
+    var jwt = cache.get('vapid:' + aud);
+    if (!jwt) { jwt = JaradaPush.vapidJwt(aud, subj, priv, Math.floor(Date.now() / 1000) + 12 * 3600); cache.put('vapid:' + aud, jwt, 11 * 3600); }
+    return { url: s.endpoint, method: 'post', muteHttpExceptions: true, payload: '', headers: { TTL: '86400', Urgency: 'normal', Authorization: 'vapid t=' + jwt + ', k=' + pub } };
+  });
+  var dead = [];
+  try {
+    UrlFetchApp.fetchAll(reqs).forEach(function (r, i) {
+      var code = r.getResponseCode();
+      if (code === 404 || code === 410) dead.push(subs[i].endpoint);
+      else if (code >= 300) console.warn('push ' + code + ' ' + r.getContentText().slice(0, 200));
+    });
+  } catch (e) { console.warn('push error ' + e); }
+  return dead;
+}
+
+function hourlyJobs() {
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var hour = +Utilities.formatDate(new Date(), 'Asia/Seoul', 'H');
+    makeCore().runScheduledNotices({ role: 'admin', staff: '자동 알림' }, hour);
+  } finally { lock.releaseLock(); }
 }
 
 function dailyRecheck() {
