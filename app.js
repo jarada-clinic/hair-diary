@@ -430,12 +430,12 @@
     return '<div class="login" style="padding-top:36px"><img class="logo" src="icons/icon-192.png" alt=""><h1 style="font-size:24px">' + esc(p.name) + '님, 반가워요</h1>' +
       '<p class="sub" style="margin-bottom:18px">앱을 쓰시려면 아래 내용에 동의해 주세요.</p>' +
       '<form data-form="consent">' +
-      '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px"><input type="checkbox" name="all" data-change="consentAll" style="width:22px;height:22px;margin-top:2px"><b>모두 동의</b></label>' +
+      '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px"><input type="checkbox" name="all" data-change="consentAll" style="width:22px;height:22px;margin-top:2px;flex:none"><b>모두 동의</b></label>' +
       [['c1', '[필수] 개인정보 수집·이용', '이름, 휴대폰 번호, 수술일·모낭 수·부위, 팔로업 내원·예약 일정, 포인트 내역을 경과 관리와 혜택 제공에 사용해요.'],
        ['c2', '[필수] 민감정보(건강정보) 처리', '병원에서 촬영한 경과 사진, 복약 기록, 사진 상담 내용을 경과 관리와 의료진 답변에 사용해요.'],
        ['c3', '[필수] 개인정보 국외 이전', '앱 데이터는 Google 클라우드(미국 등)에 암호화해 저장돼요.'],
        ['c4', '[선택] 알림 받기', '팔로업 일정, 원장님 답변, 후기 미션 기한, 복약 시간을 알려드려요.']].map(function (x) {
-        return '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px;padding:14px"><input type="checkbox" name="' + x[0] + '" style="width:20px;height:20px;margin-top:2px"><span><b class="small">' + x[1] + '</b><div class="xs muted">' + x[2] + '</div></span></label>';
+        return '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px;padding:14px"><input type="checkbox" name="' + x[0] + '" style="width:20px;height:20px;margin-top:2px;flex:none"><span><b class="small">' + x[1] + '</b><div class="xs muted">' + x[2] + '</div></span></label>';
       }).join('') +
       '<a class="link" href="privacy.html" target="_blank" style="display:inline-block;margin:4px 2px 16px">개인정보처리방침 전문 보기 ›</a>' +
       '<button class="btn">동의하고 시작하기</button></form>' +

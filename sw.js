@@ -1,6 +1,6 @@
 /* 자라다 모발일기 서비스워커: 앱 화면은 오프라인에서도 열리고, 데이터(API)는 항상 네트워크로 */
-importScripts('config.js');
-var CACHE = 'jhd-v4';
+try { importScripts('config.js'); } catch (e) {}
+var CACHE = 'jhd-v5';
 var SHELL = ['./', './index.html', './config.js', './core.js', './data.js', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './privacy.html'];
 self.addEventListener('install', function (e) {
