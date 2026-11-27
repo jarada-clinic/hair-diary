@@ -97,7 +97,7 @@ var JaradaCore = (function () {
   /* ---------- 코어 ---------- */
   function createCore(env) {
     var db = env.db;
-    ['patients', 'visits', 'photos', 'images', 'pledges', 'reviews', 'points', 'consults', 'medlogs', 'sessions', 'alerts']
+    ['patients', 'visits', 'photos', 'images', 'pledges', 'reviews', 'points', 'consults', 'medlogs', 'sessions', 'alerts', 'notices', 'pushsubs']
       .forEach(function (t) { if (!(t in db)) db[t] = []; });
     if (!('settings' in db)) db.settings = clone(DEFAULT_SETTINGS);
     var dirty = {};
@@ -189,6 +189,7 @@ var JaradaCore = (function () {
         consults: db.consults.filter(function (x) { return x.pid === pid; }).sort(function (a, b) { return a.at < b.at ? 1 : -1; }),
         medlogs: db.medlogs.filter(function (x) { return x.pid === pid && x.date >= since; }),
         medStats: ms,
+        notifyPrefs: prefs(p), pushCount: db.pushsubs.filter(function (x) { return x.pid === pid; }).length,
         badges: badges(p, pl, ms, revs),
         rules: { visitPoints: s.visitPoints, allVisitBonus: s.allVisitBonus, reviewPoints: s.reviewPoints, reviewMinChars: s.reviewMinChars,
           reviewMinGapDays: s.reviewMinGapDays, reviewMaxRewarded: s.reviewMaxRewarded, pledgeEarnsPoints: s.pledgeEarnsPoints,
@@ -231,12 +232,28 @@ var JaradaCore = (function () {
       return msg.join(' ');
     }
 
+    function notify(pid, title, body, url, key) {
+      if (key && find(db.notices, function (x) { return x.pid === pid && x.key === key; })) return false;
+      db.notices.push({ id: uid('n'), pid: pid, title: title, body: body, url: url || '#/home', key: key || '', at: nowIso(), delivered: false }); touch('notices');
+      if (db.notices.length > 5000) db.notices = db.notices.slice(-4000);
+      var subs = db.pushsubs.filter(function (s) { return s.pid === pid; });
+      if (subs.length && env.sendPush) {
+        var dead = env.sendPush(subs) || [];
+        if (dead.length) { db.pushsubs = db.pushsubs.filter(function (s) { return dead.indexOf(s.endpoint) < 0; }); touch('pushsubs'); }
+      }
+      return true;
+    }
+    function hasPush(pid) { return db.pushsubs.some(function (s) { return s.pid === pid; }); }
+    function prefs(p) { var n = p.notify || {}; return { followup: n.followup !== false, review: n.review !== false, medTime: n.medTime || '' }; }
+
     function doMarkVisit(pid, key, date, note, by, givePoints) {
       var s = S(), m = find(MILESTONES, function (x) { return x.key === key; });
       db.visits.push({ id: uid('v'), pid: pid, key: key, date: date, note: note, by: by, at: nowIso() }); touch('visits');
       if (!givePoints) return;
       addPoints(pid, s.visitPoints[key] || 0, m.label + ' 팔로업 내원', key);
-      if (db.visits.filter(function (x) { return x.pid === pid; }).length === MILESTONES.length) addPoints(pid, s.allVisitBonus, '1년 팔로업 완주 보너스', 'bonus');
+      var all = db.visits.filter(function (x) { return x.pid === pid; }).length === MILESTONES.length;
+      if (all) addPoints(pid, s.allVisitBonus, '1년 팔로업 완주 보너스', 'bonus');
+      if (s.visitPoints[key]) notify(pid, m.label + ' 내원 스탬프를 받았어요', (all ? '1년 팔로업 완주! ' : '') + '포인트가 적립됐어요. 앱에서 확인해 보세요.', '#/followup', 'visit:' + key);
     }
 
     var api = {
@@ -499,8 +516,8 @@ var JaradaCore = (function () {
         needAdmin(ctx);
         var r = find(db.reviews, function (x) { return x.id === rid; }); if (!r) err('후기를 찾을 수 없어요');
         var p = getP(r.pid), msg = '';
-        if (approve) { r.status = 'verified'; r.verifiedAt = nowIso(); r.verifiedBy = ctx.staff || 'staff'; touch('reviews'); msg = settleReview(p, r); }
-        else { r.status = 'rejected'; r.reason = note || r.reason; touch('reviews'); }
+        if (approve) { r.status = 'verified'; r.verifiedAt = nowIso(); r.verifiedBy = ctx.staff || 'staff'; touch('reviews'); msg = settleReview(p, r); notify(p.id, '대다모 후기 인증이 완료됐어요', msg || '병원 확인이 끝났어요.', '#/benefits', 'rv:' + r.id); }
+        else { r.status = 'rejected'; r.reason = note || r.reason; touch('reviews'); notify(p.id, '대다모 후기를 확인했어요', '인증되지 않았어요. 사유를 앱에서 확인해 주세요.', '#/benefits', 'rvx:' + r.id); }
         commit(); return { message: msg, review: r };
       },
 
@@ -524,7 +541,9 @@ var JaradaCore = (function () {
         var c = find(db.consults, function (x) { return x.id === cid; }); if (!c) err('상담 글을 찾을 수 없어요');
         if (!String(data.text || '').trim()) err('답변을 입력해 주세요');
         c.answer = { text: String(data.text).trim(), doctor: data.doctor || '', at: nowIso(), by: ctx.staff || '' };
-        c.status = 'answered'; c.readAt = ''; touch('consults'); commit(); return c;
+        c.status = 'answered'; c.readAt = ''; touch('consults');
+        notify(c.pid, (c.answer.doctor || '원장님') + ' 답변이 도착했어요', String(c.answer.text).slice(0, 60), '#/consult/' + c.id, 'ans:' + c.id + ':' + c.answer.at);
+        commit(); return c;
       },
       listConsults: function (ctx, status) {
         needAdmin(ctx);
@@ -532,6 +551,77 @@ var JaradaCore = (function () {
           var p = find(db.patients, function (x) { return x.id === c.pid; });
           var o = clone(c); o.name = p ? p.name : '?'; o.dplus = p ? diffDays(p.surgeryDate, c.at.slice(0, 10)) : null; return o;
         }).sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+      },
+
+      /* ===== 동의 / 알림 ===== */
+      saveConsent: function (ctx, data) {
+        var p = needPatient(ctx);
+        p.consent = { version: String((data && data.version) || '1'), at: nowIso(), push: !!(data && data.push) }; touch('patients'); commit();
+        return p.consent;
+      },
+      savePushSub: function (ctx, sub, pr) {
+        var p = needPatient(ctx);
+        if (!sub || !sub.endpoint || !/^https:\/\//.test(sub.endpoint)) err('알림 구독 정보가 올바르지 않아요');
+        db.pushsubs = db.pushsubs.filter(function (s) { return s.endpoint !== sub.endpoint; });
+        db.pushsubs.push({ id: uid('ps'), pid: p.id, endpoint: sub.endpoint, at: nowIso(), ua: String((pr && pr.ua) || '').slice(0, 80) }); touch('pushsubs');
+        commit(); return { ok: true, count: db.pushsubs.filter(function (x) { return x.pid === p.id; }).length };
+      },
+      removePushSub: function (ctx, endpoint) {
+        var p = needPatient(ctx);
+        db.pushsubs = db.pushsubs.filter(function (s) { return !(s.pid === p.id && (!endpoint || s.endpoint === endpoint)); }); touch('pushsubs'); commit(); return true;
+      },
+      setNotifyPrefs: function (ctx, pr) {
+        var p = needPatient(ctx), cur = prefs(p);
+        p.notify = { followup: pr.followup !== undefined ? !!pr.followup : cur.followup, review: pr.review !== undefined ? !!pr.review : cur.review,
+          medTime: pr.medTime !== undefined ? (/^\d{2}:00$/.test(pr.medTime) ? pr.medTime : '') : cur.medTime };
+        touch('patients'); commit(); return p.notify;
+      },
+      getNotices: function (ctx) {
+        var p = needPatient(ctx);
+        var list = db.notices.filter(function (n) { return n.pid === p.id && !n.delivered; }).slice(-3);
+        if (list.length) { list.forEach(function (n) { n.delivered = true; n.deliveredAt = nowIso(); }); touch('notices'); commit(); }
+        return list.map(function (n) { return { id: n.id, title: n.title, body: n.body, url: n.url }; });
+      },
+      testPush: function (ctx) {
+        var p = needPatient(ctx);
+        if (!hasPush(p.id)) err('이 기기에서 알림을 먼저 켜 주세요');
+        notify(p.id, '자라다 모발일기 알림 테스트', '알림이 잘 도착했어요. 팔로업 일정과 원장님 답변을 이렇게 알려드릴게요.', '#/home', 'test:' + Date.now());
+        commit(); return true;
+      },
+      /* 매시간 실행: 10시에는 팔로업·후기 기한 알림, 매시간 복약 알림 */
+      runScheduledNotices: function (ctx, hour) {
+        needAdmin(ctx);
+        var t = today(), sent = { followup: 0, review: 0, med: 0 }, hh = (hour < 10 ? '0' : '') + hour + ':00';
+        db.patients.forEach(function (p) {
+          if (p.archived || p.invited === false || !hasPush(p.id)) return;
+          var pr = prefs(p);
+          if (hour === 10 && pr.followup) {
+            plan(p).forEach(function (m) {
+              if (m.status === 'done') return;
+              var ap = (p.appts || []).filter(function (a) { return a.key === m.key; })[0];
+              if (ap && ap.date === addDays(t, 1)) { if (notify(p.id, '내일 ' + m.label + ' 팔로업 예약이 있어요', ap.date.slice(5).replace('-', '/') + ' ' + (ap.time || '') + ' 자라다의원에서 만나요.', '#/followup', 'appt1:' + m.key + ':' + ap.date)) sent.followup++; return; }
+              if (!ap && m.dday === 7) { if (notify(p.id, '일주일 뒤 ' + m.label + ' 팔로업이에요', '경과 확인과 사진 촬영을 위해 예약해 주세요.', '#/followup', 'fu7:' + m.key)) sent.followup++; }
+              else if (!ap && m.start === t) { if (notify(p.id, '지금 ' + m.label + ' 내원 시기예요', '권장 기간 안에 방문해 주세요. 내원하면 스탬프와 포인트를 드려요.', '#/followup', 'fuopen:' + m.key)) sent.followup++; }
+            });
+          }
+          if (hour === 10 && pr.review) {
+            db.pledges.forEach(function (pg) {
+              if (pg.pid !== p.id || pg.cancelled) return;
+              pg.items.forEach(function (it) {
+                if (it.status === 'done') return;
+                var dd = diffDays(t, it.due);
+                if (dd === 7 || dd === 1) { if (notify(p.id, '후기 미션 기한이 ' + dd + '일 남았어요', it.label + ' · 대다모에 작성 후 앱에서 링크로 인증해 주세요.', '#/benefits', 'pl' + dd + ':' + it.id)) sent.review++; }
+                else if (dd === -1) { if (notify(p.id, '후기 미션 기한이 지났어요', it.label + ' · 작성하셨다면 앱에서 링크로 인증해 주세요.', '#/benefits', 'plover:' + it.id)) sent.review++; }
+              });
+            });
+          }
+          if (pr.medTime === hh && (p.meds || []).length) {
+            var l = find(db.medlogs, function (x) { return x.pid === p.id && x.date === t; }), tk = l ? l.taken : {};
+            var left = p.meds.filter(function (m) { return !tk[m.id]; });
+            if (left.length && notify(p.id, '오늘의 관리 시간이에요', left.map(function (m) { return m.name; }).join(', ') + ' 체크를 잊지 마세요.', '#/home', 'med:' + t)) sent.med++;
+          }
+        });
+        commit(); return sent;
       },
 
       /* 닥터팔레트 읽기 전용 연동 결과 반영 (고객 upsert, 예약 표시, 내원 자동 체크) */

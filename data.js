@@ -7,6 +7,14 @@
   var C = JaradaCore, U = C.util;
   var CFG = window.APP_CONFIG || {};
   var TOKEN_KEY = 'jhd_token', DB_KEY = 'jhd_demo_db_v1';
+  // 서비스워커가 푸시를 받을 때 알림 내용을 가져올 수 있도록 로그인 토큰을 캐시에 복사
+  function authCache(token) {
+    if (!('caches' in window)) return;
+    var key = new URL('auth-token', location.href.split('#')[0]).href;
+    caches.open('jhd-auth').then(function (c) { return token ? c.put(key, new Response(token)) : c.delete(key); }).catch(function () {});
+  }
+  window.JHDAuthCache = authCache;
+  try { authCache(localStorage.getItem(TOKEN_KEY) || ''); } catch (e) {}
 
   /* ---------- 체험용 샘플 사진 (실제 환자 사진 아님) ---------- */
   function demoPhoto(stage, angle) {
@@ -133,8 +141,8 @@
         .then(function (r) { return r.json(); })
         .then(function (j) {
           if (!j.ok) { var e = new Error(j.error || '서버 오류'); e.code = j.code; if (j.code === 'AUTH') localStorage.removeItem(TOKEN_KEY); throw e; }
-          if ((action === 'loginPatient' || action === 'loginAdmin') && j.data && j.data.token) localStorage.setItem(TOKEN_KEY, j.data.token);
-          if (action === 'logout') localStorage.removeItem(TOKEN_KEY);
+          if ((action === 'loginPatient' || action === 'loginAdmin') && j.data && j.data.token) { localStorage.setItem(TOKEN_KEY, j.data.token); authCache(j.data.role === 'patient' ? j.data.token : ''); }
+          if (action === 'logout') { localStorage.removeItem(TOKEN_KEY); authCache(''); }
           return j.data;
         });
     }

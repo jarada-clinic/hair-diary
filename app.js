@@ -22,6 +22,22 @@
   function stageLabel(k) { if (k === 'pre') return '수술 전'; var m = M.filter(function (x) { return x.key === k; })[0]; return m ? m.label : k; }
   function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone; }
   function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+  function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && location.protocol === 'https:'; }
+  function b64ToU8(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); s += '==='.slice((s.length + 3) % 4); var raw = atob(s), out = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; }
+  function deviceSub() { if (!pushSupported()) return Promise.resolve(null); return navigator.serviceWorker.getRegistration().then(function (reg) { return reg ? reg.pushManager.getSubscription() : null; }).catch(function () { return null; }); }
+  function enablePush() {
+    if (!pushSupported()) return Promise.reject(new Error(isIOS() && !isStandalone() ? '아이폰은 Safari에서 홈 화면에 추가한 앱으로 열어야 알림을 켤 수 있어요' : '이 브라우저는 알림을 지원하지 않아요'));
+    if (!CFG.VAPID_PUBLIC || API.mode === 'demo') return Promise.reject(new Error('체험 모드에서는 알림을 켤 수 없어요'));
+    return Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error('알림이 차단돼 있어요. 브라우저나 휴대폰 설정에서 알림을 허용해 주세요');
+      return navigator.serviceWorker.ready;
+    }).then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (s) { return s || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(CFG.VAPID_PUBLIC) }); });
+    }).then(function (sub) { if (window.JHDAuthCache) window.JHDAuthCache(localStorage.getItem('jhd_token') || ''); return API.savePushSub(sub.toJSON(), { ua: navigator.userAgent }); });
+  }
+  function disablePush() {
+    return deviceSub().then(function (sub) { var ep = sub ? sub.endpoint : ''; return (sub ? sub.unsubscribe() : Promise.resolve()).then(function () { return API.removePushSub(ep); }); });
+  }
 
   var IC = {
     home: '<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
@@ -168,7 +184,7 @@
         '<button data-act="demoLogin" data-p="010-2222-3333" data-c="222333"><b>박지훈</b> · 수술 19일차 · 14일차 내원 시기, 약정 서명 전</button>' +
         '<button data-act="demoLogin" data-p="010-7777-8888" data-c="777888"><b>한지성</b> · 수술 70일차 · 후기 기한 지남</button></div>' : '') +
       '<div style="flex:1"></div><p class="xs muted" style="margin-top:28px">접속 코드를 잊으셨다면 ' + esc(CFG.CLINIC_NAME || '병원') + '에 문의해 주세요.</p>' +
-      '<button class="link" data-act="nav" data-to="#/staff">병원 직원이신가요?</button></div>';
+      '<button class="link" data-act="nav" data-to="#/staff">병원 직원이신가요?</button><a class="xs muted" href="privacy.html" target="_blank" style="margin-top:10px;text-align:center">개인정보처리방침</a></div>';
   }
 
   /* ---------- 고객: 홈 ---------- */
@@ -215,6 +231,7 @@
         '</div>';
     }
     h += medsCard(me);
+    if (pushSupported() && API.mode !== 'demo') h += notifyCard(me, true);
     var pend = [];
     me.pledges.forEach(function (pg) { if (pg.status === 'cancelled') return; if (!pg.signedAt) pend.push({ sign: true, pg: pg }); pg.items.forEach(function (it) { if (it.status !== 'done') pend.push({ pg: pg, it: it }); }); });
     if (pend.length) {
@@ -407,6 +424,38 @@
     return shellPatient('home', h, '관리 기록', true);
   }
 
+  /* ---------- 고객: 개인정보 동의 ---------- */
+  function viewConsent() {
+    var p = state.me.patient;
+    return '<div class="login" style="padding-top:36px"><img class="logo" src="icons/icon-192.png" alt=""><h1 style="font-size:24px">' + esc(p.name) + '님, 반가워요</h1>' +
+      '<p class="sub" style="margin-bottom:18px">앱을 쓰시려면 아래 내용에 동의해 주세요.</p>' +
+      '<form data-form="consent">' +
+      '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px"><input type="checkbox" name="all" data-change="consentAll" style="width:22px;height:22px;margin-top:2px"><b>모두 동의</b></label>' +
+      [['c1', '[필수] 개인정보 수집·이용', '이름, 휴대폰 번호, 수술일·모낭 수·부위, 팔로업 내원·예약 일정, 포인트 내역을 경과 관리와 혜택 제공에 사용해요.'],
+       ['c2', '[필수] 민감정보(건강정보) 처리', '병원에서 촬영한 경과 사진, 복약 기록, 사진 상담 내용을 경과 관리와 의료진 답변에 사용해요.'],
+       ['c3', '[필수] 개인정보 국외 이전', '앱 데이터는 Google 클라우드(미국 등)에 암호화해 저장돼요.'],
+       ['c4', '[선택] 알림 받기', '팔로업 일정, 원장님 답변, 후기 미션 기한, 복약 시간을 알려드려요.']].map(function (x) {
+        return '<label class="card row" style="margin-bottom:8px;align-items:flex-start;gap:10px;padding:14px"><input type="checkbox" name="' + x[0] + '" style="width:20px;height:20px;margin-top:2px"><span><b class="small">' + x[1] + '</b><div class="xs muted">' + x[2] + '</div></span></label>';
+      }).join('') +
+      '<a class="link" href="privacy.html" target="_blank" style="display:inline-block;margin:4px 2px 16px">개인정보처리방침 전문 보기 ›</a>' +
+      '<button class="btn">동의하고 시작하기</button></form>' +
+      '<button class="link" style="margin-top:18px" data-act="logout">다음에 할게요 (로그아웃)</button></div>';
+  }
+  function notifyCard(me, compact) {
+    var pr = me.notifyPrefs || {}, on = me.pushCount > 0;
+    var times = [['', '끄기'], ['08:00', '오전 8시'], ['09:00', '오전 9시'], ['12:00', '낮 12시'], ['19:00', '저녁 7시'], ['21:00', '밤 9시'], ['22:00', '밤 10시']];
+    if (compact) return on ? '' : '<div class="card row" style="gap:12px"><div style="flex:1"><b class="small">알림 켜기</b><div class="xs muted">팔로업 일정과 원장님 답변을 바로 알려드려요</div></div><button class="btn sm" data-act="pushOn">켜기</button></div>';
+    return '<div class="card"><h3>' + ic('alert') + '알림</h3>' +
+      '<div class="row" style="margin-bottom:10px"><div style="flex:1"><b class="small">' + (on ? '알림 받는 중' : '알림 꺼짐') + '</b><div class="xs muted" id="devPush">' + (on ? '등록된 기기 ' + me.pushCount + '대' : '이 기기에서 알림을 켜 주세요') + '</div></div>' +
+      (on ? '<button class="btn sm ghost" data-act="pushOff">이 기기 끄기</button>' : '<button class="btn sm" data-act="pushOn">켜기</button>') + '</div>' +
+      (on ? '<label class="row small" style="gap:8px;margin-bottom:8px"><input type="checkbox" data-change="prefFollowup"' + (pr.followup ? ' checked' : '') + ' style="width:20px;height:20px">팔로업 일정·예약 알림</label>' +
+        '<label class="row small" style="gap:8px;margin-bottom:8px"><input type="checkbox" data-change="prefReview"' + (pr.review ? ' checked' : '') + ' style="width:20px;height:20px">후기 미션 기한 알림</label>' +
+        '<div class="row small" style="gap:8px;margin-bottom:10px"><span style="flex:1">복약 알림 시간</span><select class="inp" data-change="prefMed" style="width:130px;height:40px;font-size:14px">' + times.map(function (t) { return '<option value="' + t[0] + '"' + (pr.medTime === t[0] ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
+        '<button class="btn sm sec" data-act="pushTest">테스트 알림 보내기</button>' : '') +
+      (isIOS() && !isStandalone() ? '<p class="xs muted" style="margin:10px 0 0">아이폰은 Safari에서 홈 화면에 추가한 앱으로 열어야 알림을 받을 수 있어요.</p>' : '') +
+      '<p class="xs muted" style="margin:8px 0 0">원장님 답변 알림은 항상 보내드려요.</p></div>';
+  }
+
   /* ---------- 고객: 내 정보 ---------- */
   function viewProfile() {
     var p = state.me.patient;
@@ -415,7 +464,8 @@
       '<p class="xs muted" style="margin:10px 0 0">정보가 다르면 병원에 말씀해 주세요.</p></div>';
     h += '<div class="card"><h3>' + ic('down') + '앱으로 설치하기</h3>' + (isStandalone() ? '<p class="small muted" style="margin:0">이미 앱으로 쓰고 계세요.</p>' :
       isIOS() ? '<p class="small" style="margin:0">Safari 아래쪽 <b>공유 버튼</b>을 누르고 <b>홈 화면에 추가</b>를 선택하세요.</p>' : '<button class="btn sec" data-act="install">홈 화면에 추가</button>') + '</div>';
-    h += '<div class="card"><h3>' + ic('shield') + '개인정보</h3><p class="small muted" style="margin:0">사진과 상담 내용은 본인과 ' + esc(CFG.CLINIC_NAME || '병원') + ' 의료진만 볼 수 있어요.</p></div>';
+    h += notifyCard(state.me);
+    h += '<div class="card"><h3>' + ic('shield') + '개인정보</h3><p class="small muted" style="margin:0 0 8px">사진과 상담 내용은 본인과 ' + esc(CFG.CLINIC_NAME || '병원') + ' 의료진만 볼 수 있어요.' + (p.consent ? ' (' + ymdDot(p.consent.at) + ' 동의)' : '') + '</p><a class="link" href="privacy.html" target="_blank">개인정보처리방침 보기 ›</a></div>';
     h += '<button class="btn ghost" data-act="logout">' + ic('logout') + '로그아웃</button>' + (API.mode === 'demo' ? '<button class="btn ghost" style="margin-top:8px" data-act="resetDemo">체험 데이터 처음으로</button>' : '');
     return shellPatient('home', h, '내 정보', true);
   }
@@ -614,6 +664,7 @@
       }
       var load = state.me ? Promise.resolve() : API.getMe().then(function (b) { state.me = b; });
       return load.then(function () {
+        if (API.mode !== 'demo' && !state.me.patient.consent) return mount(viewConsent());
         if (p0 === 'followup') return mount(viewFollowup());
         if (p0 === 'photos') return mount(viewPhotos());
         if (p0 === 'compare') return mount(shellPatient('photos', viewCompare(state.me.photos), '전후 비교', true));
@@ -709,6 +760,9 @@
       var p = state.ap.patient; run(API.resetCode(p.id)).then(function (r) { codeSheet(p.name, p.phone, r.code); });
     },
     ptMode: function (el) { var f = el.closest('form'); f.querySelectorAll('[data-act=ptMode]').forEach(function (b) { b.classList.toggle('on', b === el); }); f.mode.value = el.getAttribute('data-m'); },
+    pushOn: function () { run(enablePush()).then(function () { toast('알림을 켰어요'); return refreshMe().then(render); }); },
+    pushOff: function () { run(disablePush()).then(function () { toast('이 기기의 알림을 껐어요'); return refreshMe().then(render); }); },
+    pushTest: function () { run(API.testPush()).then(function () { toast('테스트 알림을 보냈어요. 잠시 후 도착해요'); }); },
     pFilter: function (el) { state.q = el.getAttribute('data-q'); render(); },
     uninvitedAll: function () { state.q = '초대전'; go('#/a/patients'); },
     cFilter: function (el) { state.cFilter = el.getAttribute('data-f'); render(); },
@@ -726,6 +780,16 @@
       run(API.createConsult({ category: d.cat || '기타', text: f.text.value, images: d.imgs })).then(function (c) {
         state.consultDraft = { cat: '', imgs: [] }; toast('상담을 보냈어요. 답변이 오면 알려드릴게요');
         return refreshMe().then(function () { location.hash = '#/consult/' + c.id; });
+      });
+    },
+    consent: function (f) {
+      if (!f.c1.checked || !f.c2.checked || !f.c3.checked) return toast('필수 항목에 모두 동의해 주세요', true);
+      var wantPush = f.c4.checked;
+      run(API.saveConsent({ version: CFG.PRIVACY_VERSION || '1', push: wantPush })).then(function () {
+        return refreshMe().then(function () {
+          render();
+          if (wantPush) enablePush().then(function () { toast('알림을 켰어요'); return refreshMe().then(render); }).catch(function (e) { toast(e.message, true); });
+        });
       });
     },
     ddmNick: function (f) { run(API.updateProfile({ ddmNick: f.nick.value })).then(function (b) { state.me = b; toast('닉네임을 등록했어요'); render(); }); },
@@ -782,6 +846,10 @@
     }
   };
   var changes = {
+    consentAll: function (el) { ['c1', 'c2', 'c3', 'c4'].forEach(function (n) { el.form[n].checked = el.checked; }); },
+    prefFollowup: function (el) { run(API.setNotifyPrefs({ followup: el.checked })).then(function () { toast('저장했어요'); return refreshMe(); }); },
+    prefReview: function (el) { run(API.setNotifyPrefs({ review: el.checked })).then(function () { toast('저장했어요'); return refreshMe(); }); },
+    prefMed: function (el) { run(API.setNotifyPrefs({ medTime: el.value })).then(function () { toast(el.value ? '매일 ' + el.value + '에 알려드릴게요' : '복약 알림을 껐어요'); return refreshMe(); }); },
     addImgs: function (el) {
       saveDraftText();
       var files = [].slice.call(el.files, 0, 4 - state.consultDraft.imgs.length);
